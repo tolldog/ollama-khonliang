@@ -107,6 +107,7 @@ def test_trigger_prefix():
     pool.register(MockResearcher())
 
     trigger = ResearchTrigger(pool)
+    trigger.add_prefix("!lookup", "person_lookup")
     task_ids = trigger.check_message("!lookup: Timothy Tolle", scope="toll")
 
     assert len(task_ids) == 1
@@ -118,6 +119,7 @@ def test_trigger_search():
     pool.register(MockResearcher())
 
     trigger = ResearchTrigger(pool)
+    trigger.add_prefix("!search", "web_search")
     task_ids = trigger.check_message("!search: Maryland 1700", scope="toll")
 
     assert len(task_ids) == 1
@@ -128,6 +130,7 @@ def test_trigger_no_match():
     pool.register(MockResearcher())
 
     trigger = ResearchTrigger(pool)
+    trigger.add_prefix("!lookup", "person_lookup")
     task_ids = trigger.check_message(
         "Who were Timothy's parents?", scope="toll"
     )
@@ -140,6 +143,7 @@ def test_trigger_implicit():
     pool.register(MockResearcher())
 
     trigger = ResearchTrigger(pool)
+    trigger.add_implicit(r"I don't have (?:enough )?information", "web_search")
     task_ids = trigger.check_response(
         response="I don't have enough information about this person.",
         original_query="Tell me about John Tolle",
@@ -152,10 +156,31 @@ def test_trigger_implicit():
 def test_trigger_strip_prefix():
     pool = ResearchPool()
     trigger = ResearchTrigger(pool)
+    trigger.add_prefix("!lookup", "person_lookup")
+    trigger.add_prefix("!search", "web_search")
 
     assert trigger.strip_prefix("!lookup: Tim Toll") == "Tim Toll"
     assert trigger.strip_prefix("!search: Maryland") == "Maryland"
     assert trigger.strip_prefix("regular question") is None
+
+
+def test_trigger_has_no_builtin_rules():
+    pool = MagicMock(spec=ResearchPool)
+    trigger = ResearchTrigger(pool)
+
+    for command in ("!lookup", "!search", "!find", "!history"):
+        message = f"{command}: query"
+        assert trigger.check_message(message) == []
+        assert trigger.strip_prefix(message) is None
+
+    for response in (
+        "I don't have enough information.",
+        "No records found.",
+        "Could not verify the result.",
+    ):
+        assert trigger.check_response(response, original_query="query") == []
+
+    pool.submit.assert_not_called()
 
 
 def test_cancel_task():
