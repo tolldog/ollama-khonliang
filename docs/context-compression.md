@@ -23,8 +23,8 @@ Declare the output ceiling for a tool:
 from khonliang.mcp.budget import ContextBudget, fit_to_budget
 
 budget = ContextBudget(
-    max_tokens=500,        # rough ceiling (chars / 4)
-    max_items=10,          # max list items
+    max_tokens=500,        # at most 4 * max_tokens default JSON characters
+    max_items=10,          # max data rows, excluding continuation marker
     max_preview_chars=80,  # per-item preview length
     priority_field="score" # sort by this field descending
 )
@@ -42,8 +42,15 @@ raw_items = [
 ]
 
 trimmed = fit_to_budget(raw_items, budget)
-# Returns top 10 by score, descriptions truncated to 80 chars
+# Keeps the highest-priority rows that fit, with descriptions trimmed to 80 chars.
 ```
+
+The ceiling applies to `json.dumps(trimmed)` with default settings, including
+all fields, escapes, brackets, and separators. If rows are omitted because of
+either limit, the last element is the reserved marker `{"_more": True}`.
+Request more results or a larger budget when you see it. If the budget cannot
+fit the array brackets or the required marker, `fit_to_budget` raises `ValueError`.
+This is a deterministic character-based estimate, not a model tokenizer.
 
 ### Presets
 
@@ -164,25 +171,16 @@ Use when you can't await or the model is unavailable.
 Typical pattern for a budget-aware MCP tool:
 
 ```python
-from khonliang.mcp.compact import format_response, compact_list
-from khonliang.mcp.budget import ContextBudget, fit_to_budget, BUDGET_COMPACT, BUDGET_BRIEF
-from khonliang.mcp.artifacts import CompactConcept
+import json
+
+from khonliang.mcp.budget import fit_to_budget, BUDGET_COMPACT, BUDGET_BRIEF
 
 @mcp.tool()
 def concepts_for_project(project: str, detail: str = "compact") -> str:
     """Show concepts most relevant to a project."""
     raw = fetch_concepts(project)  # list of dicts
-
     budget = BUDGET_COMPACT if detail == "compact" else BUDGET_BRIEF
-    trimmed = fit_to_budget(raw, budget)
-    concepts = [CompactConcept.from_dict(c) for c in trimmed]
-
-    return format_response(
-        compact_fn=lambda: "\n".join(c.to_compact() for c in concepts),
-        brief_fn=lambda: "\n".join(c.to_brief() for c in concepts),
-        full_fn=lambda: render_full_concepts(concepts),
-        detail=detail,
-    )
+    return json.dumps(fit_to_budget(raw, budget))
 ```
 
 ## Migrating from brief_or_full()

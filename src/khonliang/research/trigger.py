@@ -1,26 +1,21 @@
 """
 Research triggers — detect when a message should queue research tasks.
 
-Triggers parse user messages for patterns like:
-    !lookup: Timothy Tolle
-    !search: Maryland 1700 history
-    !find: census records Adams County Ohio
-
-And also detect implicit research needs from agent responses
-(e.g. "I don't have enough information about...").
+Callers register command prefixes, message patterns, and optional agent-response
+patterns. A new trigger has no rules and queues nothing until configured.
 
 Usage:
     trigger = ResearchTrigger(pool)
-    trigger.add_prefix("!lookup", "person_lookup")
-    trigger.add_prefix("!search", "web_search")
+    trigger.add_prefix("!docs", "documentation_search")
+    trigger.add_implicit(r"I don't have enough information", "documentation_search")
 
     # Check a message — returns list of submitted task IDs
-    task_ids = trigger.check_message("!lookup: Timothy Tolle", scope="toll")
+    task_ids = trigger.check_message("!docs: release notes", scope="project")
 
     # Also check agent responses for implicit research needs
     task_ids = trigger.check_response(
-        response="I don't have information about the 1850 census.",
-        scope="toll",
+        response="I don't have enough information about the release.",
+        scope="project",
     )
 """
 
@@ -39,7 +34,7 @@ class ResearchTrigger:
     Detects research-worthy patterns in messages and queues tasks.
 
     Supports:
-    - Prefix triggers: "!lookup: query" -> queues a task
+    - Prefix triggers: registered command prefix -> queues a task
     - Pattern triggers: regex match -> queues a task
     - Implicit triggers: keywords in agent responses that suggest
       the agent needs more information
@@ -51,28 +46,8 @@ class ResearchTrigger:
         self._pattern_triggers: List[Tuple[re.Pattern, str, str]] = []
         self._implicit_patterns: List[Tuple[re.Pattern, str]] = []
 
-        # Default prefix triggers
-        self.add_prefix("!lookup", "person_lookup")
-        self.add_prefix("!search", "web_search")
-        self.add_prefix("!find", "web_search")
-        self.add_prefix("!history", "historical_context")
-
-        # Default implicit triggers (agent needs more info)
-        self.add_implicit(
-            r"(?i)I don't have (enough )?information",
-            "web_search",
-        )
-        self.add_implicit(
-            r"(?i)no (data|records|results) (found|available)",
-            "web_search",
-        )
-        self.add_implicit(
-            r"(?i)could not (find|verify|confirm)",
-            "web_search",
-        )
-
     def add_prefix(self, prefix: str, task_type: str) -> None:
-        """Add a command prefix trigger (e.g. "!lookup" -> "person_lookup")."""
+        """Add a command prefix trigger (e.g. "!docs" -> "documentation_search")."""
         self._prefix_triggers[prefix.lower()] = task_type
 
     def add_pattern(
@@ -98,17 +73,15 @@ class ResearchTrigger:
         """
         Check a user message for research triggers.
 
-        Returns list of submitted task IDs (empty if no triggers matched).
-        The original message content (after the prefix) is returned as
-        remaining_text for the caller to process normally.
+        Returns a list of submitted task IDs (empty if no registered rules matched).
         """
         task_ids = []
 
-        # Check prefix triggers: "!lookup: query text"
+        # Check registered command prefixes.
         msg_lower = message.lower().strip()
         for prefix, task_type in self._prefix_triggers.items():
             if msg_lower.startswith(prefix):
-                # Extract query after prefix (handle "!lookup:" and "!lookup ")
+                # Extract the query after the prefix and optional colon.
                 query = message[len(prefix):].lstrip(":").strip()
                 if query:
                     try:
@@ -154,8 +127,7 @@ class ResearchTrigger:
         """
         Check an agent response for implicit research needs.
 
-        If the agent indicates it lacks information, automatically
-        queue a research task to fill the gap.
+        Queue a research task only if the response matches a registered rule.
         """
         task_ids = []
 

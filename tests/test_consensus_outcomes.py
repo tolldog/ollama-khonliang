@@ -220,14 +220,14 @@ class TestVoteValidation:
 
     def test_clean_votes_pass(self):
         votes = [
-            AgentVote(agent_id="a", action="BUY", confidence=0.8,
-                      reasoning="RSI oversold, bullish MACD crossover"),
+            AgentVote(agent_id="a", action="APPROVE", confidence=0.8,
+                      reasoning="The document satisfies the required checks"),
         ]
         assert self.engine.validate_votes(votes) == []
 
     def test_empty_reasoning(self):
         votes = [
-            AgentVote(agent_id="a", action="BUY", confidence=0.8, reasoning=""),
+            AgentVote(agent_id="a", action="APPROVE", confidence=0.8, reasoning=""),
         ]
         issues = self.engine.validate_votes(votes)
         assert len(issues) == 1
@@ -235,7 +235,7 @@ class TestVoteValidation:
 
     def test_zero_confidence(self):
         votes = [
-            AgentVote(agent_id="a", action="HOLD", confidence=0.0,
+            AgentVote(agent_id="a", action="RETRY", confidence=0.0,
                       reasoning="Not sure about this"),
         ]
         issues = self.engine.validate_votes(votes)
@@ -250,41 +250,14 @@ class TestVoteValidation:
         issues = self.engine.validate_votes(votes)
         assert not any(i.issue_type == "zero_confidence" for i in issues)
 
-    def test_reasoning_action_mismatch_bearish_buy(self):
-        votes = [
-            AgentVote(agent_id="a", action="BUY", confidence=0.8,
-                      reasoning="Bearish divergence, overbought conditions, "
-                                "resistance level approaching"),
-        ]
-        issues = self.engine.validate_votes(votes)
-        assert len(issues) == 1
-        assert issues[0].issue_type == "reasoning_action_mismatch"
-
-    def test_reasoning_action_mismatch_bullish_sell(self):
-        votes = [
-            AgentVote(agent_id="a", action="SELL", confidence=0.8,
-                      reasoning="Strong bullish breakout with oversold recovery"),
-        ]
-        issues = self.engine.validate_votes(votes)
-        assert len(issues) == 1
-        assert issues[0].issue_type == "reasoning_action_mismatch"
-
-    def test_mixed_signals_not_flagged(self):
-        """One bearish word + one bullish word should not trigger mismatch."""
-        votes = [
-            AgentVote(agent_id="a", action="BUY", confidence=0.8,
-                      reasoning="Slight bearish signal but overall bullish trend"),
-        ]
-        assert self.engine.validate_votes(votes) == []
-
     def test_multiple_issues(self):
         votes = [
-            AgentVote(agent_id="a", action="BUY", confidence=0.0, reasoning=""),
-            AgentVote(agent_id="b", action="SELL", confidence=0.8,
-                      reasoning="Bullish breakout, strong support, oversold"),
+            AgentVote(agent_id="a", action="PUBLISH", confidence=0.0, reasoning=""),
+            AgentVote(agent_id="b", action="DEFER", confidence=0.6, reasoning=" \t"),
         ]
         issues = self.engine.validate_votes(votes)
-        types = {i.issue_type for i in issues}
-        assert "empty_reasoning" in types
-        assert "zero_confidence" in types
-        assert "reasoning_action_mismatch" in types
+        assert {(i.agent_id, i.issue_type) for i in issues} == {
+            ("a", "empty_reasoning"),
+            ("a", "zero_confidence"),
+            ("b", "empty_reasoning"),
+        }

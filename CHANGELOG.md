@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- Enforce `ContextBudget.max_tokens` on serialized JSON lists, with a continuation marker when rows are omitted.
+- Keep vote validation structural; remove trading sentiment checks.
+- `ResearchTrigger` starts with no rules. Register command prefixes and implicit response patterns in the consuming application.
+
 ## [0.6.4] - 2026-04-07
 
 ### Changed

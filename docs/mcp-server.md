@@ -146,6 +146,9 @@ budget = ContextBudget(max_items=5, max_preview_chars=60)
 trimmed = fit_to_budget(raw_items, budget)
 ```
 
+The estimate applies to the list serialized with default `json.dumps` settings.
+If rows were omitted, the list ends with `{"_more": True}`.
+
 Presets: `BUDGET_COMPACT` (5 items, 40 chars), `BUDGET_BRIEF` (10 items, 80 chars), `BUDGET_FULL` (25 items, 200 chars).
 
 ### Compressed Artifacts

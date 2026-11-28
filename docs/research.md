@@ -256,6 +256,8 @@ pool.on_result(on_result)
 ## Research Triggers
 
 `ResearchTrigger` maps user commands and agent responses to research tasks.
+It starts with no rules: register the command prefixes, message patterns, and
+implicit response patterns your application wants to use.
 
 ### Prefix Triggers
 
@@ -358,6 +360,7 @@ trigger.add_prefix("!lookup", "person_lookup")
 trigger.add_prefix("!search", "web_search")
 trigger.add_prefix("!ancestors", "tree_ancestors")
 trigger.add_prefix("!tree", "tree_lookup")
+trigger.add_implicit(r"I don't have (?:enough )?information", "web_search")
 
 # Start workers
 research_pool.start(workers=2)

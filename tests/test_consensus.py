@@ -265,55 +265,13 @@ def test_validate_veto_zero_confidence_not_flagged():
     assert confidence_issues == []
 
 
-def test_validate_mismatch_sell_with_bullish_reasoning():
+def test_validate_does_not_infer_action_from_reasoning_words():
     engine = ConsensusEngine()
     votes = [
-        _vote(
-            "analyst", "SELL", 0.8,
-            "Uptrend with clear breakout and bullish momentum. Strong buy signal everywhere.",
-        ),
+        _vote("reviewer", "REJECT", 0.8, "Strong evidence of a positive transcription error."),
+        _vote("operator", "APPROVE", 0.7, "The patch fixes the weak link and stops the decline."),
     ]
-    issues = engine.validate_votes(votes)
-    mismatch = [i for i in issues if i.issue_type == "reasoning_action_mismatch"]
-    assert len(mismatch) == 1
-    assert mismatch[0].agent_id == "analyst"
-
-
-def test_validate_mismatch_buy_with_bearish_reasoning():
-    engine = ConsensusEngine()
-    votes = [
-        _vote(
-            "skeptic", "BUY", 0.7,
-            "The stock is bearish with a clear breakdown. Negative momentum and weak outlook.",
-        ),
-    ]
-    issues = engine.validate_votes(votes)
-    mismatch = [i for i in issues if i.issue_type == "reasoning_action_mismatch"]
-    assert len(mismatch) == 1
-    assert mismatch[0].agent_id == "skeptic"
-
-
-def test_validate_borderline_mixed_signals_not_flagged():
-    """Mixed bullish + bearish signals in the same reasoning must NOT trigger a mismatch."""
-    engine = ConsensusEngine()
-    votes = [
-        _vote(
-            "analyst", "SELL", 0.7,
-            "Stock shows some bullish setup but the overall trend is bearish with breakdown.",
-        ),
-    ]
-    issues = engine.validate_votes(votes)
-    mismatch = [i for i in issues if i.issue_type == "reasoning_action_mismatch"]
-    assert mismatch == []
-
-
-def test_validate_single_keyword_not_flagged():
-    """A single bullish keyword in a SELL vote should not trigger mismatch (threshold is 2)."""
-    engine = ConsensusEngine()
-    votes = [_vote("analyst", "SELL", 0.8, "There is a minor bullish signal but outlook is poor.")]
-    issues = engine.validate_votes(votes)
-    mismatch = [i for i in issues if i.issue_type == "reasoning_action_mismatch"]
-    assert mismatch == []
+    assert engine.validate_votes(votes) == []
 
 
 def test_validate_multiple_issues_on_one_vote():

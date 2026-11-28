@@ -1,5 +1,9 @@
 """Tests for MCP context budget framework."""
 
+import json
+
+import pytest
+
 from khonliang.mcp.budget import (
     BUDGET_BRIEF,
     BUDGET_COMPACT,
@@ -30,7 +34,7 @@ class TestFitToBudget:
     def test_truncates_to_max_items(self):
         items = [{"name": f"item_{i}", "score": i} for i in range(20)]
         result = fit_to_budget(items, ContextBudget(max_items=5))
-        assert len(result) == 5
+        assert result == [*reversed(items[-5:]), {"_more": True}]
 
     def test_sorts_by_priority_field(self):
         items = [
@@ -73,3 +77,42 @@ class TestFitToBudget:
         items = [{"name": "x", "score": 1, "description": 42}]
         result = fit_to_budget(items, ContextBudget(max_preview_chars=5))
         assert result[0]["description"] == 42
+
+    def test_counts_non_preview_fields_and_keeps_highest_priority_prefix(self):
+        high = {"id": "high", "score": 3}
+        oversized = {"title": "x" * 1000, "score": 2}
+        low = {"id": "low", "score": 1}
+        budget = ContextBudget(max_tokens=12)
+
+        result = fit_to_budget([low, oversized, high], budget)
+
+        assert result == [high, {"_more": True}]
+        assert len(json.dumps(result)) <= budget.max_tokens * 4
+
+    def test_counts_escaping_in_nested_fields(self):
+        row = {"payload": {"text": '"\\\t雪' * 2}}
+        budget = ContextBudget(max_tokens=11)
+        assert len(json.dumps([row], ensure_ascii=False)) <= budget.max_tokens * 4
+        assert len(json.dumps([row])) > budget.max_tokens * 4
+
+        result = fit_to_budget([row], budget)
+
+        assert result == [{"_more": True}]
+        assert len(json.dumps(result)) <= budget.max_tokens * 4
+
+    def test_counts_brackets_and_separators_without_reserving_an_unused_marker(self):
+        items = [{"x": 1}, {"x": 2}]
+        budget = ContextBudget(max_tokens=5)
+        assert len(json.dumps(items)) == budget.max_tokens * 4
+        assert fit_to_budget(items, budget) == items
+
+        result = fit_to_budget([*items, {"x": 3}], budget)
+        assert result == [{"_more": True}]
+        assert len(json.dumps(result)) <= budget.max_tokens * 4
+
+    def test_rejects_budget_too_small_to_describe_omissions(self):
+        assert fit_to_budget([], ContextBudget(max_tokens=1)) == []
+        with pytest.raises(ValueError, match="continuation marker"):
+            fit_to_budget([{"title": "x" * 1000}], ContextBudget(max_tokens=1))
+        with pytest.raises(ValueError, match="empty JSON array"):
+            fit_to_budget([], ContextBudget(max_tokens=0))

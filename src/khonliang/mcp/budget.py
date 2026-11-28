@@ -9,6 +9,7 @@ Usage:
     trimmed = fit_to_budget(items, budget)
 """
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,8 +21,9 @@ class ContextBudget:
     """Declares the output ceiling for an MCP tool response.
 
     Attributes:
-        max_tokens: Rough target ceiling (chars / 4 estimate).
-        max_items: Maximum list items to return.
+        max_tokens: Ceiling estimated at four characters per token in default
+            ``json.dumps`` output.
+        max_items: Maximum data rows to return (excluding the continuation marker).
         max_preview_chars: Per-item preview truncation length.
         priority_field: Sort/trim by this field (descending).
     """
@@ -43,7 +45,7 @@ def fit_to_budget(
     budget: ContextBudget,
     preview_fields: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Sort by priority, truncate to budget, trim preview fields.
+    """Keep the highest-priority prefix of rows that fits the serialized budget.
 
     Args:
         items: List of dicts to constrain.
@@ -53,8 +55,17 @@ def fit_to_budget(
             ``["preview", "description", "summary"]``.
 
     Returns:
-        A new list of dicts, sorted and trimmed. Original dicts are not mutated.
+        A new list of dicts, sorted and trimmed. If any rows were omitted,
+        the last element is the reserved marker ``{"_more": True}``.
+        Original dicts are not mutated.
+
+    Raises:
+        ValueError: The budget cannot fit an empty JSON array or, when rows
+            must be omitted, the continuation marker.
     """
+    max_chars = budget.max_tokens * 4
+    if max_chars < 2:  # JSON array brackets
+        raise ValueError("Context budget cannot fit an empty JSON array")
     if not items:
         return []
 
@@ -68,16 +79,31 @@ def fit_to_budget(
         reverse=True,
     )
 
-    # Truncate list length
-    trimmed = sorted_items[: budget.max_items]
-
-    # Trim preview fields
+    marker = {"_more": True}
+    marker_size = len(json.dumps(marker))
+    size = 2  # brackets; dict sizes include all fields and JSON escaping
+    continuation_end = 0
     result = []
-    for item in trimmed:
+    row_limit = min(len(sorted_items), budget.max_items)
+    for index in range(row_limit):
+        item = sorted_items[index]
         row = dict(item)  # shallow copy
         for pfield in preview_fields:
             if pfield in row and isinstance(row[pfield], str):
                 row[pfield] = truncate(row[pfield], budget.max_preview_chars)
+        size += len(json.dumps(row)) + (2 if result else 0)  # ", "
+        if size > max_chars:
+            break
         result.append(row)
+
+        # Do not reserve marker space in the all-rows-fit case.
+        if size + 2 + marker_size <= max_chars:
+            continuation_end = len(result)
+
+    if len(result) < len(items):
+        if 2 + marker_size > max_chars:
+            raise ValueError("Context budget cannot fit the continuation marker")
+        del result[continuation_end:]
+        result.append(marker)
 
     return result
