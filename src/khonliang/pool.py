@@ -1,8 +1,9 @@
 """
 Model pool — maps roles to LLM client instances.
 
-Lazy-loads clients on first access. Roles that share the same model
-reuse a single client instance. Supports mixed backends via URI scheme:
+Lazy-loads clients on first access. Ollama clients are scoped to roles for
+request routing; other backends share clients by model. Supports mixed
+backends via URI scheme:
 
     pool = ModelPool({
         "researcher": "llama3.2:3b",                  # Ollama (default)
@@ -75,6 +76,8 @@ class ModelPool:
         adaptive_config: Optional[Dict[str, Any]] = None,
         on_call: Optional[Callable[[str, float], None]] = None,
         backends: Optional[Dict[str, Dict[str, Any]]] = None,
+        fallback_base_url: Optional[str] = None,
+        caller: Optional[str] = None,
     ):
         """
         Args:
@@ -93,10 +96,14 @@ class ModelPool:
                 Keys are scheme names (e.g. "openai", "groq").
                 Values are dicts with at least "base_url" and optionally
                 "api_key", "timeout", "model_timeouts".
+            fallback_base_url: Optional direct Ollama URL used on connection failure.
+            caller: Optional caller identity sent with Ollama requests.
         """
         self._map = {str(k): v for k, v in role_model_map.items()}
-        self._clients: Dict[str, LLMClient] = {}
+        self._clients: Dict[Tuple[Optional[str], str], LLMClient] = {}
         self._base_url = base_url
+        self._fallback_base_url = fallback_base_url
+        self._caller = caller
         self._model_timeouts = model_timeouts
         self._backends = backends or {}
         self._keep_alive = keep_alive or {}
@@ -144,9 +151,9 @@ class ModelPool:
             raise KeyError(f"No model configured for role '{role}'")
 
         scheme, model = self._parse_model_spec(spec)
-        cache_key = f"{scheme}://{model}" if scheme else model
+        client_key = (scheme, model if scheme else role_str)
 
-        if cache_key not in self._clients:
+        if client_key not in self._clients:
             if scheme and scheme in self._backends:
                 from khonliang.openai_client import OpenAIClient
 
@@ -164,7 +171,7 @@ class ModelPool:
                     timeout=cfg.get("timeout", 120),
                     model_timeouts=cfg.get("model_timeouts", self._model_timeouts),
                 )
-                self._clients[cache_key] = client
+                self._clients[client_key] = client
             elif scheme:
                 raise KeyError(
                     f"Backend '{scheme}' not configured. "
@@ -172,18 +179,24 @@ class ModelPool:
                 )
             else:
                 logger.debug(f"Creating OllamaClient for {role} -> {model}")
+                headers = {"X-Khonliang-Role": role_str}
+                if self._caller:
+                    headers["X-Khonliang-Caller"] = self._caller
                 client = OllamaClient(
                     model=model,
                     base_url=self._base_url,
                     model_timeouts=self._model_timeouts,
+                    headers=headers,
+                    fallback_base_url=self._fallback_base_url,
                 )
-                self._clients[cache_key] = client
+                self._clients[client_key] = client
 
         # Always resolve per-role keep_alive (static config may change)
         if role_str in self._keep_alive:
             self._resolved_keep_alive[role_str] = self._keep_alive[role_str]
 
-        # Track call timestamp for adaptive keep-alive
+        # Track call timestamps by model, independent of client sharing.
+        cache_key = f"{scheme}://{model}" if scheme else model
         now = time.time()
         if cache_key not in self._call_timestamps:
             self._call_timestamps[cache_key] = deque(maxlen=1000)
@@ -200,7 +213,7 @@ class ModelPool:
             else:
                 self._resolved_keep_alive[role_str] = cfg["cold_keep_alive"]
 
-        return self._clients[cache_key]
+        return self._clients[client_key]
 
     def get_keep_alive(self, role) -> Optional[str]:
         """

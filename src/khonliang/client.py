@@ -3,11 +3,13 @@ Async Ollama client with typed errors, per-model timeouts, retry, and streaming.
 """
 
 import asyncio
+import errno
 import json
 import logging
 import re
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Mapping, Optional
 
 import aiohttp
 
@@ -92,9 +94,14 @@ class OllamaClient:
         timeout: int = DEFAULT_TIMEOUT,
         model_timeouts: Optional[Dict[str, int]] = None,
         default_keep_alive: Optional[str] = None,
+        headers: Optional[Mapping[str, str]] = None,
+        fallback_base_url: Optional[str] = None,
     ):
         self.model = model
         self.base_url = base_url.rstrip("/")
+        self._headers = dict(headers) if headers is not None else None
+        fallback = fallback_base_url.rstrip("/") if fallback_base_url else None
+        self._fallback_base_url = fallback if fallback != self.base_url else None
         self.timeout = timeout
         self._model_timeouts = model_timeouts or DEFAULT_MODEL_TIMEOUTS
         self._session: Optional[aiohttp.ClientSession] = None
@@ -109,6 +116,44 @@ class OllamaClient:
                 timeout=aiohttp.ClientTimeout(total=self.timeout)
             )
         return self._session
+
+    def _warn_fallback(self, error: Exception) -> None:
+        logger.warning(
+            "Connection to Ollama at %s failed (%s); retrying once at %s",
+            self.base_url, error, self._fallback_base_url,
+        )
+
+    @asynccontextmanager
+    async def _request(
+        self, method: str, path: str, **kwargs: Any
+    ) -> AsyncGenerator[aiohttp.ClientResponse, None]:
+        session = await self._ensure_session()
+        async with AsyncExitStack() as stack:
+            try:
+                response = await stack.enter_async_context(
+                    session.request(method, self.base_url + path, headers=self._headers, **kwargs)
+                )
+            except (aiohttp.ClientConnectionError, ConnectionResetError) as error:
+                # TLS/certificate failures subclass ClientConnectorError but
+                # mean "wrong or untrusted server", not "server down": never
+                # replay the prompt to the fallback (possibly plain HTTP).
+                if not self._fallback_base_url or isinstance(error, aiohttp.ClientSSLError) or not (
+                    isinstance(
+                        error,
+                        (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError),
+                    )
+                    or isinstance(error, ConnectionResetError)
+                    or getattr(error, "errno", None) == errno.ECONNRESET
+                ):
+                    raise
+                self._warn_fallback(error)
+                response = await stack.enter_async_context(
+                    session.request(
+                        method, self._fallback_base_url + path, headers=self._headers, **kwargs
+                    )
+                )
+            # Never replay a request once we have response headers.
+            yield response
 
     async def close(self) -> None:
         """Close the underlying aiohttp session."""
@@ -363,9 +408,8 @@ class OllamaClient:
     ) -> GenerationResult:
         per_request_timeout = aiohttp.ClientTimeout(total=timeout)
         try:
-            session = await self._ensure_session()
-            async with session.post(
-                f"{self.base_url}/api/generate",
+            async with self._request(
+                "POST", "/api/generate",
                 json=payload,
                 timeout=per_request_timeout,
             ) as response:
@@ -507,9 +551,8 @@ class OllamaClient:
         per_request_timeout = aiohttp.ClientTimeout(total=model_timeout)
 
         try:
-            session = await self._ensure_session()
-            async with session.post(
-                f"{self.base_url}/api/generate",
+            async with self._request(
+                "POST", "/api/generate",
                 json=payload,
                 timeout=per_request_timeout,
             ) as response:
@@ -549,16 +592,40 @@ class OllamaClient:
     def is_available(self) -> bool:
         """Synchronous health check. Returns True if Ollama is reachable."""
         import requests
+
+        def check(base_url: str) -> bool:
+            with requests.get(
+                base_url + "/api/tags", headers=self._headers, timeout=5, stream=True
+            ) as response:
+                return response.status_code == 200
+
         try:
-            return requests.get(f"{self.base_url}/api/tags", timeout=5).status_code == 200
+            try:
+                return check(self.base_url)
+            except requests.ConnectionError as error:
+                if not self._fallback_base_url or isinstance(
+                    error, (requests.Timeout, requests.exceptions.SSLError)
+                ):
+                    raise
+                self._warn_fallback(error)
+                return check(self._fallback_base_url)
         except Exception:
             return False
+
+    async def embed(self, inputs: str | list[str]) -> List[List[float]]:
+        """Embed one or more inputs using this client's configured model."""
+        async with self._request(
+            "POST", "/api/embed",
+            json={"model": self.model, "input": inputs},
+            timeout=aiohttp.ClientTimeout(total=self._get_timeout(self.model)),
+        ) as response:
+            response.raise_for_status()
+            return (await response.json()).get("embeddings", [])
 
     async def list_models(self) -> List[str]:
         """Return names of all models available on the Ollama server."""
         try:
-            session = await self._ensure_session()
-            async with session.get(f"{self.base_url}/api/tags") as response:
+            async with self._request("GET", "/api/tags") as response:
                 response.raise_for_status()
                 data = await response.json()
                 return [m["name"] for m in data.get("models", [])]
@@ -575,8 +642,7 @@ class OllamaClient:
         Useful for GPU-constrained deployments to know what's in memory.
         """
         try:
-            session = await self._ensure_session()
-            async with session.get(f"{self.base_url}/api/ps") as response:
+            async with self._request("GET", "/api/ps") as response:
                 response.raise_for_status()
                 data = await response.json()
                 return data.get("models", [])
@@ -586,9 +652,8 @@ class OllamaClient:
     async def is_available_async(self) -> bool:
         """Async health check — uses the existing aiohttp session."""
         try:
-            session = await self._ensure_session()
-            async with session.get(
-                f"{self.base_url}/api/tags",
+            async with self._request(
+                "GET", "/api/tags",
                 timeout=aiohttp.ClientTimeout(total=5),
             ) as response:
                 return response.status == 200
@@ -603,9 +668,8 @@ class OllamaClient:
         Returns True if successful.
         """
         try:
-            session = await self._ensure_session()
-            async with session.post(
-                f"{self.base_url}/api/pull",
+            async with self._request(
+                "POST", "/api/pull",
                 json={"name": model_name, "stream": False},
                 timeout=aiohttp.ClientTimeout(total=600),  # 10 min for large models
             ) as response:
