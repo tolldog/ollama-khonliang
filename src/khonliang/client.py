@@ -134,7 +134,10 @@ class OllamaClient:
                     session.request(method, self.base_url + path, headers=self._headers, **kwargs)
                 )
             except (aiohttp.ClientConnectionError, ConnectionResetError) as error:
-                if not self._fallback_base_url or not (
+                # TLS/certificate failures subclass ClientConnectorError but
+                # mean "wrong or untrusted server", not "server down": never
+                # replay the prompt to the fallback (possibly plain HTTP).
+                if not self._fallback_base_url or isinstance(error, aiohttp.ClientSSLError) or not (
                     isinstance(
                         error,
                         (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError),
@@ -600,7 +603,9 @@ class OllamaClient:
             try:
                 return check(self.base_url)
             except requests.ConnectionError as error:
-                if not self._fallback_base_url or isinstance(error, requests.Timeout):
+                if not self._fallback_base_url or isinstance(
+                    error, (requests.Timeout, requests.exceptions.SSLError)
+                ):
                     raise
                 self._warn_fallback(error)
                 return check(self._fallback_base_url)

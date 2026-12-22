@@ -69,6 +69,33 @@ async def test_connection_refused_replays_the_request_on_fallback(caplog):
     assert "retrying once" in caplog.text
 
 
+async def test_tls_failure_does_not_replay_prompt_on_fallback():
+    """A TLS handshake failure (here: https to a plain-HTTP server) is a
+    ClientConnectorError subclass but must not send the prompt to the
+    fallback URL."""
+    hits = []
+
+    async def anything(request):
+        hits.append(request.url.port)
+        return web.json_response({"embeddings": [[0.5]]})
+
+    app = web.Application()
+    app.router.add_post("/api/embed", anything)
+    async with TestServer(app) as plain, TestServer(app) as fallback:
+        client = OllamaClient(
+            model="test-embedder",
+            base_url=f"https://127.0.0.1:{plain.port}",
+            fallback_base_url=str(fallback.make_url("/")),
+        )
+        try:
+            with pytest.raises(Exception):
+                await client.embed("secret prompt")
+        finally:
+            await client.close()
+
+    assert hits == []
+
+
 async def test_http_500_does_not_try_fallback():
     requests = []
 
