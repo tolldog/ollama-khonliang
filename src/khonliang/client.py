@@ -135,7 +135,10 @@ class OllamaClient:
                 )
             except (aiohttp.ClientConnectionError, ConnectionResetError) as error:
                 if not self._fallback_base_url or not (
-                    isinstance(error, (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError))
+                    isinstance(
+                        error,
+                        (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError),
+                    )
                     or isinstance(error, ConnectionResetError)
                     or getattr(error, "errno", None) == errno.ECONNRESET
                 ):
