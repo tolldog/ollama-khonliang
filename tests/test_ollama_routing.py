@@ -122,3 +122,45 @@ async def test_http_500_does_not_try_fallback():
             await client.close()
 
     assert requests == ["primary"]
+
+
+async def test_model_num_ctx_is_sent_for_that_model_on_every_generate_path():
+    """A per-model context must ride on every request for the model (plain,
+    JSON-mode, streamed) or Ollama reloads it whenever two calls disagree;
+    other models keep the server default and an explicit option wins."""
+    options = []
+
+    async def generate(request):
+        payload = await request.json()
+        options.append((payload["model"], payload.get("format"), payload["options"].get("num_ctx")))
+        return web.json_response({"response": '{"ok": true}', "done": True})
+
+    app = web.Application()
+    app.router.add_post("/api/generate", generate)
+    async with TestServer(app) as server:
+        pool = ModelPool(
+            {"summarizer": "big", "extractor": "small"},
+            base_url=str(server.make_url("/")),
+            model_num_ctx={"big": 8192},
+        )
+        try:
+            big = pool.get_client("summarizer")
+            assert big.num_ctx_for("big") == 8192
+            assert big.num_ctx_for("small") is None
+            await big.generate("plain")
+            await big.generate_json("json")
+            [_ async for _ in big.stream_generate("stream")]
+            await big.generate("override", extra_options={"num_ctx": 2048})
+            await big.generate_json("other model", model="small")
+            await pool.get_client("extractor").generate("small")
+        finally:
+            await pool.close_all()
+
+    assert options == [
+        ("big", None, 8192),
+        ("big", "json", 8192),
+        ("big", None, 8192),
+        ("big", None, 2048),
+        ("small", "json", None),
+        ("small", None, None),
+    ]

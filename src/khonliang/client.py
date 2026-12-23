@@ -96,7 +96,17 @@ class OllamaClient:
         default_keep_alive: Optional[str] = None,
         headers: Optional[Mapping[str, str]] = None,
         fallback_base_url: Optional[str] = None,
+        model_num_ctx: Optional[Mapping[str, int]] = None,
     ):
+        """
+        Args:
+            model_num_ctx: Per-model context window (Ollama ``num_ctx``),
+                sent with every generate request for that model unless the
+                caller's ``extra_options`` sets ``num_ctx``. Unlisted models
+                run at the server's default context. Keep one value per
+                model: Ollama reloads a model whenever a request asks for a
+                different context than the loaded one.
+        """
         self.model = model
         self.base_url = base_url.rstrip("/")
         self._headers = dict(headers) if headers is not None else None
@@ -104,11 +114,31 @@ class OllamaClient:
         self._fallback_base_url = fallback if fallback != self.base_url else None
         self.timeout = timeout
         self._model_timeouts = model_timeouts or DEFAULT_MODEL_TIMEOUTS
+        self._model_num_ctx = dict(model_num_ctx or {})
         self._session: Optional[aiohttp.ClientSession] = None
         self.default_keep_alive: Optional[str] = default_keep_alive
 
     def _get_timeout(self, model_name: str) -> int:
         return self._model_timeouts.get(model_name, self.timeout)
+
+    def num_ctx_for(self, model_name: str) -> Optional[int]:
+        """Configured context window for ``model_name``; ``None`` = server default."""
+        return self._model_num_ctx.get(model_name)
+
+    def _options(
+        self,
+        model_name: str,
+        temperature: float,
+        max_tokens: int,
+        extra_options: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        options: Dict[str, Any] = {"temperature": temperature, "num_predict": max_tokens}
+        num_ctx = self._model_num_ctx.get(model_name)
+        if num_ctx is not None:
+            options["num_ctx"] = num_ctx
+        if extra_options:
+            options.update(extra_options)
+        return options
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -250,15 +280,11 @@ class OllamaClient:
         model_name = model or self.model
         model_timeout = self._get_timeout(model_name)
 
-        options: Dict[str, Any] = {"temperature": temperature, "num_predict": max_tokens}
-        if extra_options:
-            options.update(extra_options)
-
         payload: Dict[str, Any] = {
             "model": model_name,
             "prompt": prompt,
             "stream": False,
-            "options": options,
+            "options": self._options(model_name, temperature, max_tokens, extra_options),
         }
         if system:
             payload["system"] = system
@@ -482,10 +508,7 @@ class OllamaClient:
                 "system": json_system,
                 "stream": False,
                 "format": "json",
-                "options": {
-                    "temperature": temperature,
-                    "num_predict": max_tokens,
-                },
+                "options": self._options(model_name, temperature, max_tokens),
             }
             if effective_keep_alive is not None:
                 payload["keep_alive"] = effective_keep_alive
@@ -531,15 +554,11 @@ class OllamaClient:
         model_name = model or self.model
         model_timeout = self._get_timeout(model_name)
 
-        options: Dict[str, Any] = {"temperature": temperature, "num_predict": max_tokens}
-        if extra_options:
-            options.update(extra_options)
-
         payload: Dict[str, Any] = {
             "model": model_name,
             "prompt": prompt,
             "stream": True,
-            "options": options,
+            "options": self._options(model_name, temperature, max_tokens, extra_options),
         }
         if system:
             payload["system"] = system
