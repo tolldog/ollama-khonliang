@@ -78,6 +78,7 @@ class ModelPool:
         backends: Optional[Dict[str, Dict[str, Any]]] = None,
         fallback_base_url: Optional[str] = None,
         caller: Optional[str] = None,
+        model_num_ctx: Optional[Dict[str, int]] = None,
     ):
         """
         Args:
@@ -98,6 +99,8 @@ class ModelPool:
                 "api_key", "timeout", "model_timeouts".
             fallback_base_url: Optional direct Ollama URL used on connection failure.
             caller: Optional caller identity sent with Ollama requests.
+            model_num_ctx: Optional per-model Ollama context window, applied
+                to every Ollama request for that model (see OllamaClient).
         """
         self._map = {str(k): v for k, v in role_model_map.items()}
         self._clients: Dict[Tuple[Optional[str], str], LLMClient] = {}
@@ -105,6 +108,7 @@ class ModelPool:
         self._fallback_base_url = fallback_base_url
         self._caller = caller
         self._model_timeouts = model_timeouts
+        self._model_num_ctx = model_num_ctx
         self._backends = backends or {}
         self._keep_alive = keep_alive or {}
         self._adaptive_keep_alive = adaptive_keep_alive
@@ -188,6 +192,7 @@ class ModelPool:
                     model_timeouts=self._model_timeouts,
                     headers=headers,
                     fallback_base_url=self._fallback_base_url,
+                    model_num_ctx=self._model_num_ctx,
                 )
                 self._clients[client_key] = client
 
