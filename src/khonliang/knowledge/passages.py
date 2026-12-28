@@ -297,6 +297,8 @@ class PassageStore:
                          cand.content_hash, _to_sql_int(cand.simhash), cand.prefix,
                          cand.suffix, cand.text, ACTIVE, now),
                     )
+                elif _unchanged(old_by_id[pid], cand):
+                    pass  # no write: also spares the FTS/band triggers
                 else:
                     keep_summary = old_by_id[pid].content_hash == cand.content_hash
                     conn.execute(
@@ -487,6 +489,14 @@ class PassageStore:
             return out
         finally:
             conn.close()
+
+
+def _unchanged(old: Passage, new: Passage) -> bool:
+    return old.status == ACTIVE and (
+        old.seq, old.path, old.char_start, old.char_end, old.content_hash, old.prefix, old.suffix
+    ) == (
+        new.seq, new.path, new.char_start, new.char_end, new.content_hash, new.prefix, new.suffix
+    )
 
 
 def _mint_id(entry_id: str, path: str, chash: str, taken: set) -> str:
