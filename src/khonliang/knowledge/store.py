@@ -19,7 +19,17 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Dict, List, Optional
 
+from khonliang.knowledge._sqlite import connect
+
 logger = logging.getLogger(__name__)
+
+# Every knowledge column except ``content`` (and ``status``, which
+# pre-migration dbs lack). ``content=False`` reads select these so large
+# documents' bodies are never read off disk.
+_META_COLUMNS = (
+    "id, tier, title, scope, source, confidence, tags, metadata, "
+    "created_at, updated_at, access_count"
+)
 
 
 class Tier(IntEnum):
@@ -162,16 +172,38 @@ class KnowledgeStore:
 
         # Get all axioms (always loaded into system prompt)
         axioms = store.get_axioms()
+
+    ``read_only=True`` opens an existing db with SQLite ``mode=ro``: no
+    schema setup or migration, no ``access_count`` bumps on search, and
+    every write method raises ``sqlite3.OperationalError``. For consumers
+    of a db another process owns.
+
+    Listing reads (``get``, ``get_by_tier``, ``get_by_status``,
+    ``get_by_scope``) accept ``content=False`` to skip the body column;
+    those entries come back with ``content=""``.
     """
 
-    def __init__(self, db_path: str = "data/knowledge.db"):
+    def __init__(self, db_path: str = "data/knowledge.db", *, read_only: bool = False):
         self.db_path = db_path
-        self._ensure_schema()
+        self.read_only = read_only
+        if read_only:
+            conn = self._conn()
+            try:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(knowledge)")}
+            finally:
+                conn.close()
+            self._meta_columns = _META_COLUMNS + (", status" if "status" in cols else "")
+        else:
+            self._ensure_schema()
+            self._meta_columns = _META_COLUMNS + ", status"
 
     def _conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = connect(self.db_path, read_only=self.read_only)
         conn.row_factory = sqlite3.Row
         return conn
+
+    def _columns(self, content: bool) -> str:
+        return "*" if content else self._meta_columns
 
     def _ensure_schema(self) -> None:
         conn = self._conn()
@@ -266,12 +298,13 @@ class KnowledgeStore:
         finally:
             conn.close()
 
-    def get(self, entry_id: str) -> Optional[KnowledgeEntry]:
+    def get(self, entry_id: str, *, content: bool = True) -> Optional[KnowledgeEntry]:
         """Get a specific entry by ID."""
         conn = self._conn()
         try:
             row = conn.execute(
-                "SELECT * FROM knowledge WHERE id = ?", (entry_id,)
+                f"SELECT {self._columns(content)} FROM knowledge WHERE id = ?",  # nosec B608
+                (entry_id,),
             ).fetchone()
             return self._row_to_entry(row) if row else None
         finally:
@@ -289,30 +322,35 @@ class KnowledgeStore:
         finally:
             conn.close()
 
-    def get_by_tier(self, tier: Tier) -> List[KnowledgeEntry]:
+    def get_by_tier(self, tier: Tier, *, content: bool = True) -> List[KnowledgeEntry]:
         """Get all entries in a tier."""
         conn = self._conn()
         try:
             rows = conn.execute(
-                "SELECT * FROM knowledge WHERE tier = ? ORDER BY created_at",
+                f"SELECT {self._columns(content)} FROM knowledge "  # nosec B608
+                "WHERE tier = ? ORDER BY created_at",
                 (tier.value,),
             ).fetchall()
             return [self._row_to_entry(r) for r in rows]
         finally:
             conn.close()
 
-    def get_by_status(self, status: str, tier: Optional[Tier] = None) -> List[KnowledgeEntry]:
+    def get_by_status(
+        self, status: str, tier: Optional[Tier] = None, *, content: bool = True
+    ) -> List[KnowledgeEntry]:
         """Get entries by workflow status, optionally filtered by tier."""
+        cols = self._columns(content)
         conn = self._conn()
         try:
             if tier is not None:
                 rows = conn.execute(
-                    "SELECT * FROM knowledge WHERE status = ? AND tier = ? ORDER BY created_at",
+                    f"SELECT {cols} FROM knowledge "  # nosec B608
+                    "WHERE status = ? AND tier = ? ORDER BY created_at",
                     (status, tier.value),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM knowledge WHERE status = ? ORDER BY created_at",
+                    f"SELECT {cols} FROM knowledge WHERE status = ? ORDER BY created_at",  # nosec B608
                     (status,),
                 ).fetchall()
             return [self._row_to_entry(r) for r in rows]
@@ -333,20 +371,21 @@ class KnowledgeStore:
             conn.close()
 
     def get_by_scope(
-        self, scope: str, tier: Optional[Tier] = None
+        self, scope: str, tier: Optional[Tier] = None, *, content: bool = True
     ) -> List[KnowledgeEntry]:
         """Get entries by scope, optionally filtered by tier."""
+        cols = self._columns(content)
         conn = self._conn()
         try:
             if tier is not None:
                 rows = conn.execute(
-                    "SELECT * FROM knowledge WHERE scope = ? AND tier = ? "
+                    f"SELECT {cols} FROM knowledge WHERE scope = ? AND tier = ? "  # nosec B608
                     "ORDER BY confidence DESC",
                     (scope, tier.value),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM knowledge WHERE scope = ? "
+                    f"SELECT {cols} FROM knowledge WHERE scope = ? "  # nosec B608
                     "ORDER BY tier, confidence DESC",
                     (scope,),
                 ).fetchall()
@@ -424,14 +463,14 @@ class KnowledgeStore:
 
             entries = [self._row_to_entry(r) for r in rows]
 
-            # Record access
-            for entry in entries:
-                conn.execute(
-                    "UPDATE knowledge SET access_count = access_count + 1 "
-                    "WHERE id = ?",
-                    (entry.id,),
-                )
-            conn.commit()
+            if not self.read_only:
+                for entry in entries:
+                    conn.execute(
+                        "UPDATE knowledge SET access_count = access_count + 1 "
+                        "WHERE id = ?",
+                        (entry.id,),
+                    )
+                conn.commit()
 
             return entries
         except sqlite3.OperationalError as e:
@@ -639,7 +678,7 @@ class KnowledgeStore:
             id=row["id"],
             tier=Tier(row["tier"]),
             title=row["title"],
-            content=row["content"],
+            content=row["content"] if "content" in keys else "",
             scope=row["scope"],
             source=row["source"],
             confidence=row["confidence"],
