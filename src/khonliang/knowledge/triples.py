@@ -26,6 +26,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from khonliang.knowledge._sqlite import connect
+
 logger = logging.getLogger(__name__)
 
 _TRIPLE_SCHEMA = """
@@ -187,14 +189,22 @@ class TripleStore:
         db_path: str = "data/knowledge.db",
         default_decay_rate: float = 0.01,
         predicate_aliases: Optional[Dict[str, str]] = None,
+        *,
+        read_only: bool = False,
     ):
+        """``read_only=True`` opens an existing db with SQLite ``mode=ro``:
+        no schema setup, no ``access_count`` bumps on reads, and every write
+        method raises ``sqlite3.OperationalError``. For consumers of a db
+        another process owns."""
         self.db_path = db_path
         self.default_decay_rate = default_decay_rate
         self.predicate_aliases = predicate_aliases or {}
-        self._ensure_schema()
+        self.read_only = read_only
+        if not read_only:
+            self._ensure_schema()
 
     def _conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = connect(self.db_path, read_only=self.read_only)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -382,14 +392,14 @@ class TripleStore:
                 params,
             ).fetchall()
 
-            # Update access counts
-            for row in rows:
-                conn.execute(
-                    "UPDATE triples SET access_count = access_count + 1 "
-                    "WHERE id = ?",
-                    (row["id"],),
-                )
-            conn.commit()
+            if not self.read_only:
+                for row in rows:
+                    conn.execute(
+                        "UPDATE triples SET access_count = access_count + 1 "
+                        "WHERE id = ?",
+                        (row["id"],),
+                    )
+                conn.commit()
 
             return self._rows_to_triples(conn, rows)
         finally:
@@ -450,7 +460,7 @@ class TripleStore:
 
             # Increment access_count only for the rows actually returned
             triple_ids = [row["id"] for row in rows]
-            if triple_ids:
+            if triple_ids and not self.read_only:
                 id_placeholders = ",".join("?" for _ in triple_ids)
                 conn.execute(
                     "UPDATE triples SET access_count = access_count + 1 "
