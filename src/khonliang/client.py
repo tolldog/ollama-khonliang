@@ -13,6 +13,7 @@ from typing import Any, AsyncGenerator, Dict, List, Mapping, Optional
 
 import aiohttp
 
+from khonliang.dispatch_hints import current_dispatch_hints
 from khonliang.errors import (
     LLMModelNotFoundError,
     LLMTimeoutError,
@@ -158,10 +159,14 @@ class OllamaClient:
         self, method: str, path: str, **kwargs: Any
     ) -> AsyncGenerator[aiohttp.ClientResponse, None]:
         session = await self._ensure_session()
+        headers = self._headers
+        hints = current_dispatch_hints()
+        if hints is not None and (hint_headers := hints.headers()):
+            headers = {**(headers or {}), **hint_headers}
         async with AsyncExitStack() as stack:
             try:
                 response = await stack.enter_async_context(
-                    session.request(method, self.base_url + path, headers=self._headers, **kwargs)
+                    session.request(method, self.base_url + path, headers=headers, **kwargs)
                 )
             except (aiohttp.ClientConnectionError, ConnectionResetError) as error:
                 # TLS/certificate failures subclass ClientConnectorError but
@@ -179,7 +184,7 @@ class OllamaClient:
                 self._warn_fallback(error)
                 response = await stack.enter_async_context(
                     session.request(
-                        method, self._fallback_base_url + path, headers=self._headers, **kwargs
+                        method, self._fallback_base_url + path, headers=headers, **kwargs
                     )
                 )
             # Never replay a request once we have response headers.
