@@ -73,6 +73,21 @@ def test_inserted_paragraph_shifts_paths_but_keeps_ids(db):
     assert [p.passage_id for p in store.get_passages("book1")] == second.passage_ids
 
 
+def test_repeated_text_inserted_earlier_keeps_ids_of_unchanged_occurrences(db):
+    store = PassageStore(db)
+    heading = "Chapter notes and sources"
+
+    def at(*paths):
+        return [PassageInput(path=p, text=heading, char_start=i * 40, char_end=i * 40 + 25)
+                for i, p in enumerate(paths)]
+
+    first = store.sync_passages("book1", at("a/heading", "b/heading"))
+    second = store.sync_passages("book1", at("new/heading", "a/heading", "b/heading"))
+
+    assert second.passage_ids[1:] == first.passage_ids
+    assert second.minted == 1
+
+
 def test_deleted_paragraph_is_orphaned_and_returns_with_its_id(db):
     store = PassageStore(db)
     first = store.sync_passages("book1", _inputs(PARAS))

@@ -538,15 +538,23 @@ def _reanchor(old: List[Passage], new: List[Passage]) -> Tuple[Dict[int, str], D
         used.add(pid)
         matched[stage] += 1
 
-    # 1. exact content hash, preferring the same path
+    # 1. exact content hash. Same-path matches are reserved across all
+    # inputs first, so a repeated text inserted earlier in reading order
+    # cannot take the id of an unchanged occurrence at its own path.
+    by_hash_path = {(p.content_hash, p.path): p for p in old}
+    for i, n in enumerate(new):
+        p = by_hash_path.get((n.content_hash, n.path))
+        if p is not None and p.passage_id not in used:
+            take(i, p.passage_id, "hash")
     by_hash: Dict[str, List[Passage]] = {}
     for p in old:
         by_hash.setdefault(p.content_hash, []).append(p)
     for i, n in enumerate(new):
-        options = [p for p in by_hash.get(n.content_hash, []) if p.passage_id not in used]
-        if options:
-            same_path = next((p for p in options if p.path == n.path), options[0])
-            take(i, same_path.passage_id, "hash")
+        if i in assignment:
+            continue
+        p = next((p for p in by_hash.get(n.content_hash, []) if p.passage_id not in used), None)
+        if p is not None:
+            take(i, p.passage_id, "hash")
 
     def free_old(i: int) -> List[Passage]:
         return [p for p in old if p.passage_id not in used and i not in assignment]
