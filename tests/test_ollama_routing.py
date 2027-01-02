@@ -164,3 +164,52 @@ async def test_model_num_ctx_is_sent_for_that_model_on_every_generate_path():
         ("small", "json", None),
         ("small", None, None),
     ]
+
+
+async def test_dispatch_hints_scope_concurrent_calls_on_one_client():
+    import asyncio
+
+    from khonliang.dispatch_hints import dispatch_hints
+
+    seen = {}
+
+    async def generate(request):
+        payload = await request.json()
+        h = request.headers
+        seen[payload["prompt"]] = (
+            h.get("X-Khonliang-Role"), h.get("X-Khonliang-Queue"),
+            h.get("X-Khonliang-Job"), h.get("X-Khonliang-Est-S"),
+        )
+        await asyncio.sleep(0.01)
+        return web.json_response({"response": "", "done": True})
+
+    app = web.Application()
+    app.router.add_post("/api/generate", generate)
+    async with TestServer(app) as server:
+        pool = ModelPool({"summarizer": "m"}, base_url=str(server.make_url("/")))
+        client = pool.get_client("summarizer")
+
+        async def batch_item():
+            with dispatch_hints(queue="batch", logical_job_id="b1"):
+                with dispatch_hints(est_s=20):
+                    await client.generate("batch")
+
+        try:
+            await asyncio.gather(batch_item(), client.generate("fresh"))
+            await client.generate("after")
+        finally:
+            await pool.close_all()
+
+    assert seen == {
+        "batch": ("summarizer", "batch", "b1", "20"),
+        "fresh": ("summarizer", None, None, None),
+        "after": ("summarizer", None, None, None),
+    }
+
+
+def test_dispatch_hints_reject_nonpositive_estimate():
+    from khonliang.dispatch_hints import dispatch_hints
+
+    with pytest.raises(ValueError):
+        with dispatch_hints(est_s=0):
+            pass
